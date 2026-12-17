@@ -1,0 +1,105 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: ci-cd-pipeline
+spec:
+  description: CI/CD pipeline for Python application
+
+  params:
+    - name: repo-url
+      type: string
+      default: https://github.com/nora-tobias/ci-cd-final-project.git
+
+    - name: revision
+      type: string
+      default: main
+
+    - name: image
+      type: string
+      default: image-registry.openshift-image-registry.svc:5000/sn-labs-tobiastruets/ci-cd-final-project:latest
+
+  workspaces:
+    - name: shared-workspace
+
+  tasks:
+    - name: cleanup
+      taskRef:
+        name: cleanup
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    - name: git-clone
+      runAfter:
+        - cleanup
+      taskRef:
+        name: git-clone
+      params:
+        - name: url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: shared-workspace
+
+    - name: flake8
+      runAfter:
+        - git-clone
+      taskRef:
+        name: flake8
+      params:
+        - name: path
+          value: service
+        - name: requirements_file
+          value: ""
+        - name: args
+          value:
+            - --count
+            - --max-complexity=10
+            - --max-line-length=127
+            - --statistics
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    - name: nose
+      runAfter:
+        - flake8
+      taskRef:
+        name: nose
+      params:
+        - name: args
+          value: "-v --with-spec --spec-color --with-coverage --cover-package=service"
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    - name: buildah
+      runAfter:
+        - nose
+      taskRef:
+        kind: ClusterTask
+        name: buildah
+      params:
+        - name: IMAGE
+          value: $(params.image)
+        - name: DOCKERFILE
+          value: ./Dockerfile
+        - name: CONTEXT
+          value: .
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+
+    - name: deploy
+      runAfter:
+        - buildah
+      taskRef:
+        kind: ClusterTask
+        name: openshift-client
+      params:
+        - name: SCRIPT
+          value: |
+            oc create deployment ci-cd-final-project --image=$(params.image) --dry-run=client -o yaml | oc apply -f -
+            oc rollout status deployment/ci-cd-final-project --timeout=180s
